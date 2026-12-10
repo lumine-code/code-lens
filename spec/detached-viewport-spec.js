@@ -25,6 +25,7 @@ describe("Viewport tracking across editor windows", () => {
     });
     const ViewportTracker = require("../lib/viewport-tracker");
     tracker = new ViewportTracker();
+    tracker.watchEditor(editor);
   });
 
   afterEach(async () => {
