@@ -139,24 +139,47 @@ describe("code-lens", () => {
   });
 
   it("shows a placeholder for an unresolved lens and resolves it on viewport entry", async () => {
+    const row = 180;
+    editor.setText("const value = 1;\n".repeat(220));
+    editor.setScrollTopRow(0);
+    await waitForFrames(
+      () =>
+        manager.tracker.visibleRangeForEditor(editor) && editor.getFirstVisibleScreenRow() === 0,
+      { description: "the editor's initial viewport" },
+    );
+    // Let the edit's own stopped-changing event settle before testing the scroll timer.
+    advanceClock(editor.getBuffer().stoppedChangingDelay + 1);
+    expect(manager.tracker.visibleRangeForEditor(editor)[1]).toBeLessThan(row);
+
     const resolveCodeLens = jasmine
       .createSpy("resolveCodeLens")
       .and.callFake(async (lens) => ({ ...lens, title: "Resolved", execute() {} }));
-    addProvider({ codeLenses: async () => [lensAt(1, null, { data: 7 })], resolveCodeLens });
+    addProvider({ codeLenses: async () => [lensAt(row, null, { data: 7 })], resolveCodeLens });
     await microtasks();
 
-    const entry = manager.states.get(editor).rows.get(1);
+    const entry = manager.states.get(editor).rows.get(row);
     expect(entry.item.children[0].textContent).toBe("…");
     expect(resolveCodeLens).not.toHaveBeenCalled();
 
-    // What the viewport tracker calls once the row is on screen.
-    manager.resolveVisible(editor, [0, 2]);
+    editor.setScrollTopRow(row - 2);
+    await waitForFrames(
+      () => {
+        const [first, last] = editor.getVisibleRowRange();
+        return first <= row && row <= last;
+      },
+      { description: "the lens row to be visible" },
+    );
+    expect(resolveCodeLens).not.toHaveBeenCalled();
+    advanceClock(151);
     await microtasks();
-    expect(resolveCodeLens).toHaveBeenCalled();
+    expect(resolveCodeLens.calls.count()).toBe(1);
+    const [resolvedLens, resolvedEditor] = resolveCodeLens.calls.argsFor(0);
+    expect(resolvedLens?.data).toBe(7);
+    expect(resolvedEditor).toBe(editor);
     expect(entry.item.children[0].textContent).toBe("Resolved");
 
-    // A second pass must not resolve the same lens again.
-    manager.resolveVisible(editor, [0, 2]);
+    editor.setScrollTopRow(row - 3);
+    advanceClock(151);
     await microtasks();
     expect(resolveCodeLens.calls.count()).toBe(1);
   });

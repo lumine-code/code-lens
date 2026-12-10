@@ -26,10 +26,10 @@ describe("Code Lens resolution in an already visible viewport", () => {
     jasmine.attachToDOM(workspace);
     editor = await lumine.workspace.open();
     editor.setText("visible symbol\n");
+    await waitForFrames(() => editor.getElement().isVisible());
     main = (await lumine.packages.activatePackage("code-lens")).mainModule;
-    await waitForFrames(() => main.manager.tracker.states.get(editor).visible === true);
     await settle();
-    expect(main.manager.tracker.states.get(editor).visible).toBe(true);
+    expect(main.manager.tracker.visibleRangeForEditor(editor)).not.toBeNull();
   });
 
   afterEach(() => {
@@ -77,7 +77,8 @@ describe("Code Lens resolution in an already visible viewport", () => {
 
   it("defers a hidden editor's placeholder until its tab is revealed", async () => {
     await lumine.workspace.open();
-    await waitForFrames(() => main.manager.tracker.states.get(editor).visible === false);
+    await waitForFrames(() => !editor.getElement().isVisible());
+    expect(main.manager.tracker.visibleRangeForEditor(editor)).toBeNull();
     const resolve = jasmine
       .createSpy("resolve revealed lens")
       .and.callFake(async (item) => ({ ...item, title: "Revealed" }));
