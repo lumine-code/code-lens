@@ -1,3 +1,5 @@
+const path = require("node:path");
+
 describe("Viewport tracking across editor windows", () => {
   // Analysis fixtures use a real grammar; None deliberately disables this package.
   beforeEach(async () => {
@@ -7,7 +9,10 @@ describe("Viewport tracking across editor windows", () => {
   let editor, element, tracker, extra, visibilityBindings;
 
   beforeEach(async () => {
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    const workspace = lumine.workspace.getElement();
+    workspace.style.width = "800px";
+    workspace.style.height = "400px";
+    jasmine.attachToDOM(workspace);
     editor = await lumine.workspace.open();
     editor.setText("x\n".repeat(300));
     advanceClock(editor.getBuffer().stoppedChangingDelay + 1);
@@ -15,6 +20,7 @@ describe("Viewport tracking across editor windows", () => {
     spyOn(editor, "getLastVisibleScreenRow").and.returnValue(20);
     extra = await lumine.workspace.openEditorWindow({ show: false });
     element = editor.getElement();
+    await waitForFrames(() => element.isVisible());
     visibilityBindings = [];
     const subscribe = element.onDidChangeVisibility.bind(element);
     spyOn(element, "onDidChangeVisibility").and.callFake((callback) => {
@@ -23,23 +29,22 @@ describe("Viewport tracking across editor windows", () => {
       visibilityBindings.push({ callback, dispose });
       return subscription;
     });
-    const ViewportTracker = require("../lib/viewport-tracker");
-    tracker = new ViewportTracker();
-    tracker.watchEditor(editor);
+    const pack = await lumine.packages.activatePackage(path.join(__dirname, ".."));
+    tracker = pack.mainModule.manager.tracker;
   });
 
   afterEach(async () => {
-    tracker.dispose();
+    await lumine.packages.deactivatePackage("code-lens");
     await lumine.workspace.discardEditorWindows();
   });
 
   it("rebinds visibility and scroll timers to the editor's new window", async () => {
     const target = extra.getDOMWindow();
-    const state = tracker.states.get(editor);
+    const sourceTimers = spyOn(window, "setTimeout").and.callThrough();
     const clear = spyOn(window, "clearTimeout").and.callThrough();
-    tracker.scheduleEmit(state);
-    const sourceTimer = state.timer;
-    expect(sourceTimer).not.toBeNull();
+    element.emitter.emit("did-change-scroll-top", 10);
+    const sourceTimer = sourceTimers.calls.all().find(({ args }) => args[1] === 150);
+    expect(sourceTimer).toBeDefined();
     const stale = jasmine.createSpy("stale after moving");
     tracker.onDidBecomeStale(stale);
     // Simulate the destination already being rendered when did-attach arrives.
@@ -48,26 +53,24 @@ describe("Viewport tracking across editor windows", () => {
     await lumine.workspace.movePaneItem(editor, {
       targetPane: extra.getEditorContainer().getActivePane(),
     });
-    expect(clear).toHaveBeenCalledWith(sourceTimer);
+    expect(clear).toHaveBeenCalledWith(sourceTimer.returnValue);
     expect(visibilityBindings[0].dispose).toHaveBeenCalledTimes(1);
     expect(visibilityBindings).toHaveSize(2);
-    expect(state.ownerWindow).toBe(target);
-    expect(state.visible).toBeTrue();
+    expect(element.ownerDocument.defaultView).toBe(target);
+    expect(tracker.visibleRangeForEditor(editor)).not.toBeNull();
     expect(stale).toHaveBeenCalledTimes(1);
     visibilityBindings[1].callback(true);
     expect(stale).toHaveBeenCalledTimes(1);
 
     const timer = spyOn(target, "setTimeout").and.callThrough();
-    tracker.scheduleEmit(state);
-    expect(timer).toHaveBeenCalledTimes(1);
-    expect(state.timer).toBe(timer.calls.mostRecent().returnValue);
+    element.emitter.emit("did-change-scroll-top", 20);
+    expect(timer.calls.all().filter(({ args }) => args[1] === 150)).toHaveSize(1);
   });
 
   it("retires scroll callbacks queued in the source window before transfer", async () => {
     const timer = spyOn(window, "setTimeout").and.callThrough();
-    const state = tracker.states.get(editor);
-    tracker.scheduleEmit(state);
-    const callback = timer.calls.mostRecent().args[0];
+    element.emitter.emit("did-change-scroll-top", 10);
+    const callback = timer.calls.all().find(({ args }) => args[1] === 150).args[0];
     await lumine.workspace.movePaneItem(editor, {
       targetPane: extra.getEditorContainer().getActivePane(),
     });
