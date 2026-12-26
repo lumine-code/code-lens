@@ -1,11 +1,9 @@
 const { describe, beforeEach, afterEach, it } = require("node:test");
 const assert = require("node:assert/strict");
+const trackFetch = require("./track-fetch");
+const { setImmediate: nextTurn } = require("node:timers/promises");
 const path = require("path");
 const { CompositeDisposable, Emitter } = require("lumine");
-
-async function settle() {
-  for (let i = 0; i < 40; i++) await Promise.resolve();
-}
 
 describe("code-lens provider connection lifetime", () => {
   // Analysis fixtures use a real grammar; None deliberately disables this package.
@@ -13,12 +11,13 @@ describe("code-lens provider connection lifetime", () => {
     await lumine.packages.activatePackage("language-text");
   });
 
-  let main, editor, hub, consumer, disposables;
-  beforeEach(async () => {
+  let latestFetch, main, editor, hub, consumer, disposables;
+  beforeEach(async (t) => {
     globalThis.attachToDOM(lumine.workspace.getElement());
     editor = await lumine.workspace.open();
     editor.setText("function example() {}\n");
     ({ mainModule: main } = await lumine.packages.activatePackage(path.join(__dirname, "../..")));
+    latestFetch = trackFetch(t, main.manager, editor);
     hub = new lumine.packages.serviceHub.constructor();
     consumer = hub.consume("code-lens.provider", "^1.0.0", (provider) =>
       main.consumeCodeLens(provider),
@@ -72,16 +71,16 @@ describe("code-lens provider connection lifetime", () => {
     const entry = exampleProvider(t);
     const first = provide(entry.payload),
       second = provide(entry.payload);
-    await settle();
+    await latestFetch();
     assert.equal(entry.listeners(), 1);
     assert.deepEqual(titles(), ["first"]);
     first.dispose();
     assert.equal(entry.listeners(), 1);
     entry.invalidate("updated");
-    await settle();
+    await latestFetch();
     assert.deepEqual(titles(), ["updated"]);
     second.dispose();
-    await settle();
+    await latestFetch();
     assert.equal(entry.listeners(), 0);
     assert.deepEqual(titles(), []);
   });
@@ -90,7 +89,7 @@ describe("code-lens provider connection lifetime", () => {
     const entry = exampleProvider(t);
     provide(entry.payload);
     provide(entry.payload);
-    await settle();
+    await latestFetch();
     const registry = main.manager.registry;
     const invalidate = t.mock.fn();
     disposables.add(registry.onDidInvalidate(invalidate));
@@ -109,12 +108,12 @@ describe("code-lens provider connection lifetime", () => {
     registry.removeProvider(entry.payload);
     provide(entry.payload);
     oldLease.dispose();
-    await settle();
+    await latestFetch();
     assert.equal(entry.listeners(), 1);
     assert.deepEqual(titles(), ["first"]);
     entry.payload.codeLenses.mock.resetCalls();
     entry.callbacks[0]({ editor });
-    await settle();
+    await nextTurn();
     assert.equal(entry.payload.codeLenses.mock.callCount(), 0);
   });
 
@@ -124,9 +123,10 @@ describe("code-lens provider connection lifetime", () => {
     disposables.add(oldLease);
     await lumine.packages.deactivatePackage("code-lens");
     ({ mainModule: main } = await lumine.packages.activatePackage(path.join(__dirname, "../..")));
+    latestFetch = trackFetch(t, main.manager, editor);
     provide(entry.payload);
     oldLease.dispose();
-    await settle();
+    await latestFetch();
     assert.equal(entry.listeners(), 1);
     assert.deepEqual(titles(), ["first"]);
   });
@@ -145,15 +145,15 @@ describe("code-lens provider connection lifetime", () => {
     provide(first.payload);
     provide(second.payload);
     second.invalidate("second");
-    await settle();
+    await latestFetch();
     assert.deepEqual(titles(), ["second"]);
     scopes = [editor.getGrammar().scopeName];
     first.invalidate("first");
-    await settle();
+    await latestFetch();
     assert.deepEqual(titles(), ["second", "first"]);
     priority = 3;
     first.invalidate("higher");
-    await settle();
+    await latestFetch();
     assert.deepEqual(titles(), ["higher", "second"]);
     assert.equal(first.listeners(), 1);
     assert.equal(second.listeners(), 1);
@@ -170,7 +170,7 @@ describe("code-lens provider connection lifetime", () => {
     };
     provide(entry.payload);
     await deactivation;
-    await settle();
+
     assert.equal(entry.listeners(), 0);
     assert.deepEqual(titles(), []);
   });
@@ -188,7 +188,7 @@ describe("code-lens provider connection lifetime", () => {
     assert.deepEqual(main.manager.registry.getAllProvidersForEditor(editor), []);
     entry.payload.onDidInvalidate = subscribe;
     provide(entry.payload);
-    await settle();
+    await latestFetch();
     assert.equal(entry.listeners(), 1);
     assert.deepEqual(titles(), ["first"]);
   });

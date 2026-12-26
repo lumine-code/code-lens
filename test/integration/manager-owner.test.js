@@ -1,5 +1,7 @@
 const { describe, beforeEach, afterEach, it } = require("node:test");
 const assert = require("node:assert/strict");
+const trackFetch = require("./track-fetch");
+const { setImmediate: nextTurn } = require("node:timers/promises");
 const { Disposable } = require("lumine");
 
 describe("Code Lens manager request ownership", () => {
@@ -8,7 +10,7 @@ describe("Code Lens manager request ownership", () => {
     await lumine.packages.activatePackage("language-text");
   });
 
-  let main, manager, editor, leases;
+  let latestFetch, main, manager, editor, leases;
   const lens = (title, extra = {}) => ({
     range: [
       [0, 0],
@@ -17,17 +19,14 @@ describe("Code Lens manager request ownership", () => {
     ...(title ? { title } : {}),
     ...extra,
   });
-  const settle = async () => {
-    for (let i = 0; i < 40; i++) await Promise.resolve();
-  };
-  beforeEach(async () => {
+  beforeEach(async (t) => {
     globalThis.attachToDOM(lumine.workspace.getElement());
     editor = await lumine.workspace.open();
     editor.setText("owned lens\n");
     main = (await lumine.packages.activatePackage("code-lens")).mainModule;
     manager = main.manager;
     leases = [];
-    await settle();
+    latestFetch = trackFetch(t, manager, editor);
   });
   afterEach(async () => {
     leases.forEach((lease) => lease.dispose());
@@ -49,23 +48,23 @@ describe("Code Lens manager request ownership", () => {
       },
       codeLenses,
     });
-    await settle();
+    await latestFetch();
     codeLenses.mock.resetCalls();
     armed = true;
 
     manager.fetchEditor(editor);
-    await settle();
+    await latestFetch();
 
     assert.equal(codeLenses.mock.callCount(), 0);
   });
 
   it("does not execute a withdrawn visible source while another refetch remains pending", async (t) => {
-    let delayed = false,
-      finish;
-    provide({ codeLenses: () => (delayed ? new Promise((resolve) => (finish = resolve)) : []) });
+    let delayed = false;
+    const request = Promise.withResolvers();
+    provide({ codeLenses: () => (delayed ? request.promise : []) });
     const execute = t.mock.fn();
     const old = provide({ codeLenses: () => [lens("Old action", { execute })] });
-    await settle();
+    await latestFetch();
     const entry = manager.states.get(editor).rows.get(0);
     const anchor = entry.item.firstChild;
     delayed = true;
@@ -74,38 +73,42 @@ describe("Code Lens manager request ownership", () => {
     assert.equal(entry.marker.isDestroyed(), true);
     assert.equal(manager.states.get(editor).rows.has(0), false);
     manager.didClick(entry, { target: anchor, preventDefault() {} });
-    await settle();
+    await nextTurn();
 
     assert.equal(execute.mock.callCount(), 0);
-    finish([]);
-    await settle();
+    request.resolve([]);
+    await latestFetch();
   });
 
   it("does not publish a retired lazy resolve into the still-visible old row", async () => {
-    let delayed = false,
-      finishFetch,
-      finishResolve;
+    let delayed = false;
+    const request = Promise.withResolvers();
+    const resolving = Promise.withResolvers();
+    const response = Promise.withResolvers();
     provide({
-      codeLenses: () => (delayed ? new Promise((resolve) => (finishFetch = resolve)) : []),
+      codeLenses: () => (delayed ? request.promise : []),
     });
     const placeholder = lens(null);
     const old = provide({
       codeLenses: () => [placeholder],
-      resolveCodeLens: () => new Promise((resolve) => (finishResolve = resolve)),
+      resolveCodeLens: () => {
+        resolving.resolve();
+        return response.promise;
+      },
     });
-    await settle();
+    await latestFetch();
     const entry = manager.states.get(editor).rows.get(0);
     manager.resolveVisible(editor, [0, 1]);
-    await settle();
+    await resolving.promise;
     delayed = true;
     old.dispose();
 
-    finishResolve(lens("Retired resolve"));
-    await settle();
+    response.resolve(lens("Retired resolve"));
+    await nextTurn();
 
     assert.ok(!entry.item.textContent.includes("Retired resolve"));
-    finishFetch([]);
-    await settle();
+    request.resolve([]);
+    await latestFetch();
   });
 
   it("does not lose a replacement manager created from old provider cleanup", () => {
@@ -140,7 +143,7 @@ describe("Code Lens manager request ownership", () => {
         },
       ],
     });
-    await settle();
+    await latestFetch();
 
     assert.deepEqual(
       editor

@@ -1,17 +1,13 @@
 const { describe, beforeEach, afterEach, it } = require("node:test");
 const assert = require("node:assert/strict");
+const trackFetch = require("./track-fetch");
+const { setImmediate: nextTurn } = require("node:timers/promises");
 const { isDeepStrictEqual } = require("node:util");
 const os = require("os");
 const path = require("path");
 const { CompositeDisposable, Emitter } = require("lumine");
 
 const packageRoot = path.join(__dirname, "../..");
-
-// Flushes pending microtasks so the fetch/resolve chains settle without
-// advancing the fake clock.
-async function microtasks(count = 40) {
-  for (let i = 0; i < count; i++) await Promise.resolve();
-}
 
 const lensAt = (row, title, extra = {}) => ({
   range: [
@@ -28,9 +24,9 @@ describe("code-lens", () => {
     await lumine.packages.activatePackage("language-text");
   });
 
-  let mainModule, manager, editor, disposables;
+  let latestFetch, mainModule, manager, editor, disposables;
 
-  beforeEach(async () => {
+  beforeEach(async (t) => {
     const workspaceElement = lumine.workspace.getElement();
     workspaceElement.style.width = "800px";
     workspaceElement.style.height = "400px";
@@ -45,7 +41,7 @@ describe("code-lens", () => {
     mainModule = pack.mainModule;
     manager = mainModule.manager;
     lumine.config.set("code-lens.enabled", true);
-    await microtasks();
+    latestFetch = trackFetch(t, manager, editor);
   });
 
   afterEach(async (t) => {
@@ -88,18 +84,18 @@ describe("code-lens", () => {
     const grammar = editor.getGrammar();
     const codeLenses = t.mock.fn(globalThis.mockResult.value([lensAt(0, "reference")]));
     addProvider({ codeLenses });
-    await microtasks();
+    await latestFetch();
     assert.equal(rowItems().length, 1);
     const calls = codeLenses.mock.callCount();
     editor.setGrammar(lumine.grammars.nullGrammar);
     assert.equal(lumine.commands.canDispatch(editor.getElement(), "code-lens:refresh"), false);
-    await microtasks();
+    await latestFetch();
     manager.fetchEditor(editor);
-    await microtasks();
+    await latestFetch();
     assert.equal(rowItems().length, 0);
     assert.equal(codeLenses.mock.callCount(), calls);
     editor.setGrammar(grammar);
-    await microtasks();
+    await latestFetch();
     assert.ok(codeLenses.mock.callCount() > calls);
     assert.equal(rowItems().length, 1);
   });
@@ -108,15 +104,15 @@ describe("code-lens", () => {
     const grammar = editor.getGrammar();
     const codeLenses = t.mock.fn(globalThis.mockResult.value([lensAt(0, "reference")]));
     addProvider({ codeLenses });
-    await microtasks();
+    await latestFetch();
     t.mock.timers.enable({ apis: ["setTimeout"] });
     manager.scheduleFetch(manager.states.get(editor));
     editor.setGrammar(lumine.grammars.nullGrammar);
     editor.setGrammar(grammar);
-    await microtasks();
+    await latestFetch();
     const resumed = codeLenses.mock.callCount();
     t.mock.timers.tick(1001);
-    await microtasks();
+    await nextTurn();
     assert.equal(codeLenses.mock.callCount(), resumed);
     assert.equal(rowItems().length, 1);
   });
@@ -129,7 +125,7 @@ describe("code-lens", () => {
         lensAt(2, "1 reference", { execute() {} }),
       ],
     });
-    await microtasks();
+    await latestFetch();
 
     assert.equal(rowItems().length, 2);
     assert.ok(textsByRow().some((item) => isDeepStrictEqual(item, ["3 references", "run test"])));
@@ -144,7 +140,7 @@ describe("code-lens", () => {
   it("stacks the lenses of several providers on one row, highest priority first", async () => {
     addProvider({ priority: 1, codeLenses: async () => [lensAt(0, "from low")] });
     addProvider({ priority: 5, codeLenses: async () => [lensAt(0, "from high")] });
-    await microtasks();
+    await latestFetch();
 
     assert.deepEqual(textsByRow(), [["from high", "from low"]]);
   });
@@ -171,7 +167,7 @@ describe("code-lens", () => {
       execute() {},
     }));
     addProvider({ codeLenses: async () => [lensAt(row, null, { data: 7 })], resolveCodeLens });
-    await microtasks();
+    await latestFetch();
 
     const entry = manager.states.get(editor).rows.get(row);
     assert.equal(entry.item.children[0].textContent, "…");
@@ -188,7 +184,9 @@ describe("code-lens", () => {
     );
     assert.equal(resolveCodeLens.mock.callCount(), 0);
     t.mock.timers.tick(151);
-    await microtasks();
+    await waitForFrames(() => entry.item.children[0].textContent === "Resolved", {
+      description: "the resolved lens label",
+    });
     assert.equal(resolveCodeLens.mock.callCount(), 1);
     const [resolvedLens, resolvedEditor] = resolveCodeLens.mock.calls[0].arguments;
     assert.equal(resolvedLens?.data, 7);
@@ -197,13 +195,133 @@ describe("code-lens", () => {
 
     editor.setScrollTopRow(row - 3);
     t.mock.timers.tick(151);
-    await microtasks();
+    await nextTurn();
     assert.equal(resolveCodeLens.mock.callCount(), 1);
+  });
+
+  it("resolves only the moved placeholders in the viewport without polling distant markers", async (t) => {
+    editor.setText("symbol\n".repeat(220));
+    t.mock.method(manager.tracker, "visibleRangeForEditor", () => null);
+    const resolveCodeLens = t.mock.fn(async (lens) => ({ ...lens, title: "L" + lens.data }));
+    addProvider({
+      codeLenses: () => [lensAt(40, null, { data: 40 }), lensAt(180, null, { data: 180 })],
+      resolveCodeLens,
+    });
+    await latestFetch();
+    const rows = manager.states.get(editor).rows;
+    const target = rows.get(40);
+    editor.getBuffer().insert([0, 0], "prefix\nprefix\n");
+    assert.equal(target.marker.getStartBufferPosition().row, 42);
+    const distant = t.mock.method(rows.get(180).marker, "getStartBufferPosition");
+    manager.resolveVisible(editor, [40, 40]);
+    manager.resolveVisible(editor, [42, 42]);
+    manager.resolveVisible(editor, [42, 42]);
+    assert.equal(distant.mock.callCount(), 0);
+    await waitForFrames(() => target.item.textContent === "L40");
+    assert.equal(resolveCodeLens.mock.callCount(), 1);
+    assert.equal(rows.get(180).item.textContent, "…");
+    manager.resolveVisible(editor, [181, 182]);
+    await waitForFrames(() => rows.get(180).item.textContent === "L180");
+    assert.equal(resolveCodeLens.mock.callCount(), 2);
+  });
+
+  it("preserves text nodes and updates the label and tooltip independently", async () => {
+    let source = lensAt(0, "One", { tooltip: "Original" });
+    const provider = addProvider({ codeLenses: () => [source] });
+    await latestFetch();
+    const row = manager.states.get(editor).rows.get(0);
+    const anchor = row.item.firstChild;
+    const text = anchor.firstChild;
+    source = lensAt(0, "One", { tooltip: "Changed", execute() {} });
+    provider.invalidate({ editor });
+    await latestFetch();
+    assert.equal(row.item.firstChild, anchor);
+    assert.equal(anchor.firstChild, text);
+    assert.equal(anchor.title, "Changed");
+    assert.equal(anchor.classList.contains("code-lens-inert"), false);
+    source = lensAt(0, "Two");
+    provider.invalidate({ editor });
+    await latestFetch();
+    assert.equal(anchor.textContent, "Two");
+    assert.equal(anchor.hasAttribute("title"), false);
+    assert.equal(anchor.classList.contains("code-lens-inert"), true);
+  });
+
+  it("publishes one update per batch and releases only its own markers", async () => {
+    editor.setText("symbol\n".repeat(160));
+    const otherMarker = editor.markBufferRange([
+      [0, 0],
+      [0, 0],
+    ]);
+    const state = manager.states.get(editor);
+    const list = Array.from({ length: 128 }, (_, row) => lensAt(row, "References " + row));
+    const updates = [];
+    disposables.add(editor.onDidUpdateDecorations(() => updates.push(state.rows.size)));
+    const lease = mainModule.consumeCodeLens({ codeLenses: () => list });
+    disposables.add(lease);
+    await latestFetch();
+    assert.equal(state.rows.size, list.length);
+    assert.deepEqual(updates, [list.length]);
+    const entries = [...state.rows.values()];
+    updates.length = 0;
+    lease.dispose();
+    await latestFetch();
+    assert.deepEqual(updates, [0]);
+    assert.equal(state.rows.size, 0);
+    assert.equal(
+      entries.every(({ marker }) => marker.isDestroyed()),
+      true,
+    );
+    assert.equal(
+      editor
+        .getDecorations({ type: "block" })
+        .filter((d) => d.getProperties().item?.classList.contains("code-lens")).length,
+      0,
+    );
+    assert.equal(otherMarker.isDestroyed(), false);
+    otherMarker.destroy();
+  });
+
+  it("tries a repeated placeholder once until its provider publishes a fresh result", async (t) => {
+    t.mock.method(manager.tracker, "visibleRangeForEditor", () => null);
+    const placeholder = lensAt(0, null);
+    const refresh = Promise.withResolvers();
+    const attempted = Promise.withResolvers();
+    let pending = false;
+    const resolveCodeLens = t.mock.fn(() => {
+      if (!pending) {
+        attempted.resolve();
+        throw new Error("resolution unavailable");
+      }
+      return { ...placeholder, title: "Recovered" };
+    });
+    addProvider({
+      codeLenses: () => (pending ? refresh.promise : [placeholder, placeholder]),
+      resolveCodeLens,
+    });
+    const companion = mainModule.consumeCodeLens({ codeLenses: () => [lensAt(0, "Other")] });
+    disposables.add(companion);
+    await latestFetch();
+    manager.resolveVisible(editor, [0, 100]);
+    manager.resolveVisible(editor, [0, 100]);
+    await attempted.promise;
+    pending = true;
+    companion.dispose();
+    const fetching = latestFetch();
+    manager.resolveVisible(editor, [0, 100]);
+    await nextTurn();
+    assert.equal(resolveCodeLens.mock.callCount(), 1);
+    refresh.resolve([placeholder]);
+    await fetching;
+    manager.resolveVisible(editor, [0, 100]);
+    const entry = manager.states.get(editor).rows.get(0);
+    await waitForFrames(() => entry.item.textContent === "Recovered");
+    assert.equal(resolveCodeLens.mock.callCount(), 2);
   });
 
   it("drops a titleless lens from a provider that cannot resolve it", async () => {
     addProvider({ codeLenses: async () => [lensAt(0, null), lensAt(1, "kept")] });
-    await microtasks();
+    await latestFetch();
 
     assert.deepEqual(textsByRow(), [["kept"]]);
   });
@@ -211,7 +329,7 @@ describe("code-lens", () => {
   it("refreshes in place on invalidation, keeping the marker and item of a surviving row", async () => {
     let lenses = [lensAt(0, "2 references"), lensAt(2, "old row")];
     const provider = addProvider({ codeLenses: async () => lenses });
-    await microtasks();
+    await latestFetch();
 
     const state = manager.states.get(editor);
     const survivor = state.rows.get(0);
@@ -219,7 +337,7 @@ describe("code-lens", () => {
 
     lenses = [lensAt(0, "3 references"), lensAt(1, "new row")];
     provider.invalidate({ editor });
-    await microtasks();
+    await latestFetch();
 
     assert.equal(state.rows.get(0), survivor);
     assert.equal(state.rows.get(0).marker.isDestroyed(), false);
@@ -234,19 +352,19 @@ describe("code-lens", () => {
     addProvider({
       codeLenses: async () => [lensAt(0, "run test", { execute }), lensAt(1, "a label")],
     });
-    await microtasks();
+    await latestFetch();
 
     const click = (node) =>
       node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
 
     click(editor.getElement().querySelector(".code-lens a"));
-    await microtasks();
+    await conditionPromise(() => execute.mock.callCount() > 0, "lens execution");
     assert.equal(execute.mock.callCount(), 1);
 
     const label = manager.states.get(editor).rows.get(1).item.children[0];
     assert.equal(label.classList.contains("code-lens-inert"), true);
     click(label);
-    await microtasks();
+    await nextTurn();
     assert.equal(execute.mock.callCount(), 1);
   });
 
@@ -260,13 +378,16 @@ describe("code-lens", () => {
         }),
       ],
     });
-    await microtasks();
+    await latestFetch();
 
     editor
       .getElement()
       .querySelector(".code-lens a")
       .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    await microtasks();
+    await conditionPromise(
+      () => lumine.notifications.getNotifications().length > 0,
+      "the failed command notification",
+    );
 
     const notifications = lumine.notifications.getNotifications();
     assert.equal(notifications.length, 1);
@@ -279,26 +400,26 @@ describe("code-lens", () => {
     lumine.config.set("code-lens.enabled", false);
     const codeLenses = t.mock.fn(globalThis.mockResult.resolve([lensAt(0, "hidden")]));
     addProvider({ codeLenses });
-    await microtasks();
+    await latestFetch();
 
     assert.equal(codeLenses.mock.callCount(), 0);
     assert.equal(manager.states.get(editor).rows.size, 0);
 
     // Turning it back on fetches without waiting for an edit.
     lumine.config.set("code-lens.enabled", true);
-    await microtasks();
+    await latestFetch();
     assert.ok(codeLenses.mock.callCount() > 0);
     assert.deepEqual(textsByRow(), [["hidden"]]);
   });
 
   it("reacts immediately when a scoped-only override changes", async () => {
     addProvider({ codeLenses: async () => [lensAt(0, "visible")] });
-    await microtasks();
+    await latestFetch();
     assert.deepEqual(textsByRow(), [["visible"]]);
 
     const rootScope = editor.getRootScopeDescriptor().getScopesArray()[0];
     lumine.config.set("code-lens.enabled", false, { scopeSelector: `.${rootScope}` });
-    await microtasks();
+    await latestFetch();
     assert.equal(manager.states.get(editor).rows.size, 0);
   });
 
@@ -310,7 +431,7 @@ describe("code-lens", () => {
       },
     });
     addProvider({ priority: 1, codeLenses: async () => [lensAt(0, "still here")] });
-    await microtasks();
+    await latestFetch();
 
     assert.deepEqual(textsByRow(), [["still here"]]);
   });
@@ -319,11 +440,11 @@ describe("code-lens", () => {
     const subscription = mainModule.consumeCodeLens({
       codeLenses: async () => [lensAt(0, "temporary")],
     });
-    await microtasks();
+    await latestFetch();
     assert.equal(rowItems().length, 1);
 
     subscription.dispose();
-    await microtasks();
+    await latestFetch();
     assert.equal(rowItems().length, 0);
   });
 });

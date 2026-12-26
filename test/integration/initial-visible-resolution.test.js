@@ -1,15 +1,17 @@
 const { describe, beforeEach, afterEach, it } = require("node:test");
 const assert = require("node:assert/strict");
+const trackFetch = require("./track-fetch");
 describe("Code Lens resolution in an already visible viewport", () => {
   // Analysis fixtures use a real grammar; None deliberately disables this package.
   beforeEach(async () => {
     await lumine.packages.activatePackage("language-text");
   });
 
-  let editor, main, lease;
-  const settle = async () => {
-    for (let i = 0; i < 40; i++) await Promise.resolve();
-  };
+  let latestFetch, editor, main, lease;
+  const waitForLabel = (label) =>
+    waitForFrames(() => main.manager.states.get(editor).rows.get(0)?.item.textContent === label, {
+      description: "the visible label " + label,
+    });
   const lens = () => ({
     range: [
       [0, 0],
@@ -30,7 +32,7 @@ describe("Code Lens resolution in an already visible viewport", () => {
     editor.setText("visible symbol\n");
     await waitForFrames(() => editor.getElement().isVisible());
     main = (await lumine.packages.activatePackage("code-lens")).mainModule;
-    await settle();
+    latestFetch = trackFetch(t, main.manager, editor);
     assert.notEqual(main.manager.tracker.visibleRangeForEditor(editor), null);
   });
 
@@ -40,18 +42,16 @@ describe("Code Lens resolution in an already visible viewport", () => {
   });
 
   it("resolves an asynchronous result without requiring scrolling or typing", async (t) => {
-    let finish;
+    const request = Promise.withResolvers();
     const resolve = t.mock.fn(async (item) => ({ ...item, title: "3 references" }));
     lease = lumine.packages.serviceHub.provide("code-lens.provider", "1.0.0", {
-      codeLenses: () =>
-        new Promise((done) => {
-          finish = done;
-        }),
+      codeLenses: () => request.promise,
       resolveCodeLens: resolve,
     });
-    await settle();
-    finish([lens()]);
-    await settle();
+    const pending = latestFetch();
+    request.resolve([lens()]);
+    await pending;
+    await waitForLabel("3 references");
     assert.equal(resolve.mock.callCount(), 1);
     assert.equal(main.manager.states.get(editor).rows.get(0).item.textContent, "3 references");
   });
@@ -63,11 +63,12 @@ describe("Code Lens resolution in an already visible viewport", () => {
       codeLenses: () => [current],
       resolveCodeLens: resolve,
     });
-    await settle();
+    await latestFetch();
     const entry = main.manager.states.get(editor).rows.get(0);
     current = lens();
     lumine.commands.dispatch(editor.getElement(), "code-lens:refresh");
-    await settle();
+    await latestFetch();
+    await waitForLabel("After refresh");
     assert.equal(main.manager.states.get(editor).rows.get(0), entry);
     assert.equal(resolve.mock.callCount(), 1);
     assert.equal(entry.item.textContent, "After refresh");
@@ -82,11 +83,11 @@ describe("Code Lens resolution in an already visible viewport", () => {
       codeLenses: (target) => (target === editor ? [lens()] : []),
       resolveCodeLens: resolve,
     });
-    await settle();
+    await latestFetch();
     assert.equal(resolve.mock.callCount(), 0);
     await lumine.workspace.open(editor);
-    await waitForFrames(() => resolve.mock.callCount() === 1);
-    await settle();
+    await waitForLabel("Revealed");
+    assert.equal(resolve.mock.callCount(), 1);
     assert.equal(main.manager.states.get(editor).rows.get(0).item.textContent, "Revealed");
   });
 });

@@ -1,5 +1,7 @@
 const { beforeEach, describe, afterEach, it } = require("node:test");
 const assert = require("node:assert/strict");
+const trackFetch = require("./track-fetch");
+const { setImmediate: nextTurn } = require("node:timers/promises");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -20,10 +22,7 @@ describe("Code Lens editor identity", () => {
     await lumine.packages.activatePackage("language-text");
   });
 
-  let first, second, firstPane, scratch, tempRoot, lease;
-  const settle = async () => {
-    for (let i = 0; i < 40; i++) await Promise.resolve();
-  };
+  let latestFetch, first, second, firstPane, scratch, tempRoot, lease;
   const lens = (title) => ({
     range: [
       [0, 0],
@@ -34,7 +33,7 @@ describe("Code Lens editor identity", () => {
   const titles = (editor = first) =>
     [...editor.getElement().querySelectorAll(".code-lens a")].map((anchor) => anchor.textContent);
 
-  beforeEach(async () => {
+  beforeEach(async (t) => {
     if (lumine.packages.isPackageLoaded("code-lens"))
       await lumine.packages.unloadPackage("code-lens");
     tempRoot = fs.realpathSync.native(os.tmpdir());
@@ -45,8 +44,8 @@ describe("Code Lens editor identity", () => {
     first = await lumine.workspace.open(path.join(scratch, "before.txt"));
     first.getElement().setUpdatedSynchronously(true);
     firstPane = lumine.workspace.paneForItem(first);
-    await lumine.packages.activatePackage("code-lens");
-    await settle();
+    const { mainModule } = await lumine.packages.activatePackage("code-lens");
+    latestFetch = trackFetch(t, mainModule.manager, first);
   });
 
   afterEach(async () => {
@@ -83,11 +82,11 @@ describe("Code Lens editor identity", () => {
       calls.push(editor);
       return [lens(path.basename(editor.getPath()))];
     });
-    await settle();
+    await latestFetch(second);
     calls.length = 0;
 
     lumine.commands.dispatch(second.getElement(), "code-lens:refresh");
-    await settle();
+    await latestFetch(second);
 
     assert.equal(lumine.workspace.getActiveTextEditor(), first);
     assert.deepEqual(calls, [second]);
@@ -100,23 +99,23 @@ describe("Code Lens editor identity", () => {
       calls.push(editor);
       return [lens("ordinary")];
     });
-    await settle();
+    await latestFetch();
     calls.length = 0;
     lumine.commands.dispatch(lumine.workspace.getElement(), "code-lens:refresh");
-    await settle();
+    await nextTurn();
     assert.deepEqual(calls, []);
     assert.deepEqual(titles(), ["ordinary"]);
   });
 
   it("refetches path-dependent lenses when the path changes without a text edit", async () => {
     provide((editor) => [lens(path.basename(editor.getPath()))]);
-    await settle();
+    await latestFetch();
     assert.deepEqual(titles(), ["before.txt"]);
     const oldText = first.getText();
     const oldGrammar = first.getGrammar();
 
     first.getBuffer().setPath(path.join(scratch, "after.txt"));
-    await settle();
+    await latestFetch();
 
     assert.equal(first.getText(), oldText);
     assert.equal(first.getGrammar(), oldGrammar);
@@ -129,17 +128,18 @@ describe("Code Lens editor identity", () => {
       (editor) =>
         new Promise((resolve) => requests.push({ file: path.basename(editor.getPath()), resolve })),
     );
-    await settle();
+    const oldFetch = latestFetch();
     const oldRequest = requests.find((request) => request.file === "before.txt");
     first.getBuffer().setPath(path.join(scratch, "after.txt"));
-    await settle();
+    const currentFetch = latestFetch();
     const currentRequest = requests.findLast((request) => request.file === "after.txt");
-    currentRequest?.resolve([lens("after.txt")]);
-    await settle();
+    assert.ok(oldRequest);
+    assert.ok(currentRequest);
+    currentRequest.resolve([lens("after.txt")]);
+    await currentFetch;
     oldRequest.resolve([lens("before.txt")]);
-    await settle();
+    await oldFetch;
 
-    assert.notEqual(currentRequest, undefined);
     assert.deepEqual(titles(), ["after.txt"]);
   });
 });
