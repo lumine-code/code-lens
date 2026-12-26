@@ -1,9 +1,4 @@
 const { describe, beforeEach, afterEach, it } = require("node:test");
-let tick;
-beforeEach((t) => {
-  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
-  tick = (ms) => t.mock.timers.tick(ms);
-});
 const assert = require("node:assert/strict");
 const path = require("node:path");
 
@@ -21,8 +16,14 @@ describe("Viewport tracking across editor windows", () => {
     workspace.style.height = "400px";
     globalThis.attachToDOM(workspace);
     editor = await lumine.workspace.open();
-    editor.setText("x\n".repeat(300));
-    tick(editor.getBuffer().stoppedChangingDelay + 1);
+    const stopped = Promise.withResolvers();
+    const subscription = editor.onDidStopChanging(stopped.resolve);
+    try {
+      editor.setText("x\n".repeat(300));
+      await stopped.promise;
+    } finally {
+      subscription.dispose();
+    }
     t.mock.method(editor, "getFirstVisibleScreenRow", () => 0);
     t.mock.method(editor, "getLastVisibleScreenRow", () => 20);
     extra = await lumine.workspace.openEditorWindow({ show: false });
@@ -41,8 +42,11 @@ describe("Viewport tracking across editor windows", () => {
   });
 
   afterEach(async () => {
-    await lumine.packages.deactivatePackage("code-lens");
-    await lumine.workspace.discardEditorWindows();
+    try {
+      await lumine.packages.deactivatePackage("code-lens");
+    } finally {
+      await lumine.workspace.discardEditorWindows();
+    }
   });
 
   it("rebinds visibility and scroll timers to the editor's new window", async (t) => {
@@ -95,7 +99,7 @@ describe("Viewport tracking across editor windows", () => {
       targetPane: extra.getEditorContainer().getActivePane(),
     });
     await lumine.workspace.movePaneItem(editor, { targetPane: originalPane });
-    tick(200);
+    await waitForFrames(() => tracker.visibleRangeForEditor(editor) != null);
     element.getComponent().didHide();
     assert.equal(tracker.visibleRangeForEditor(editor), null);
     const stale = t.mock.fn();

@@ -1,9 +1,4 @@
 const { describe, beforeEach, afterEach, it } = require("node:test");
-let tick;
-beforeEach((t) => {
-  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
-  tick = (ms) => t.mock.timers.tick(ms);
-});
 const assert = require("node:assert/strict");
 const { isDeepStrictEqual } = require("node:util");
 const os = require("os");
@@ -53,10 +48,17 @@ describe("code-lens", () => {
     await microtasks();
   });
 
-  afterEach(async () => {
-    disposables.dispose();
-    await lumine.packages.deactivatePackage("code-lens");
-    for (const open of lumine.workspace.getTextEditors()) open.destroy();
+  afterEach(async (t) => {
+    try {
+      disposables.dispose();
+    } finally {
+      t.mock.timers.reset();
+      try {
+        await lumine.packages.deactivatePackage("code-lens");
+      } finally {
+        for (const open of lumine.workspace.getTextEditors()) open.destroy();
+      }
+    }
   });
 
   // A provider following the code-lens.provider contract: `grammarScopes` is a
@@ -107,12 +109,13 @@ describe("code-lens", () => {
     const codeLenses = t.mock.fn(globalThis.mockResult.value([lensAt(0, "reference")]));
     addProvider({ codeLenses });
     await microtasks();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     manager.scheduleFetch(manager.states.get(editor));
     editor.setGrammar(lumine.grammars.nullGrammar);
     editor.setGrammar(grammar);
     await microtasks();
     const resumed = codeLenses.mock.callCount();
-    tick(1001);
+    t.mock.timers.tick(1001);
     await microtasks();
     assert.equal(codeLenses.mock.callCount(), resumed);
     assert.equal(rowItems().length, 1);
@@ -157,6 +160,8 @@ describe("code-lens", () => {
 
   it("shows a placeholder for an unresolved lens and resolves it on viewport entry", async (t) => {
     const row = 180;
+    const stopped = Promise.withResolvers();
+    disposables.add(editor.onDidStopChanging(stopped.resolve));
     editor.setText("const value = 1;\n".repeat(220));
     editor.setScrollTopRow(0);
     await waitForFrames(
@@ -165,7 +170,8 @@ describe("code-lens", () => {
       { description: "the editor's initial viewport" },
     );
     // Let the edit's own stopped-changing event settle before testing the scroll timer.
-    tick(editor.getBuffer().stoppedChangingDelay + 1);
+    await stopped.promise;
+
     assert.ok(manager.tracker.visibleRangeForEditor(editor)[1] < row);
 
     const resolveCodeLens = t.mock.fn(async (lens) => ({
@@ -180,6 +186,7 @@ describe("code-lens", () => {
     assert.equal(entry.item.children[0].textContent, "…");
     assert.equal(resolveCodeLens.mock.callCount(), 0);
 
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     editor.setScrollTopRow(row - 2);
     await waitForFrames(
       () => {
@@ -189,7 +196,7 @@ describe("code-lens", () => {
       { description: "the lens row to be visible" },
     );
     assert.equal(resolveCodeLens.mock.callCount(), 0);
-    tick(151);
+    t.mock.timers.tick(151);
     await microtasks();
     assert.equal(resolveCodeLens.mock.callCount(), 1);
     const [resolvedLens, resolvedEditor] = resolveCodeLens.mock.calls[0].arguments;
@@ -198,7 +205,7 @@ describe("code-lens", () => {
     assert.equal(entry.item.children[0].textContent, "Resolved");
 
     editor.setScrollTopRow(row - 3);
-    tick(151);
+    t.mock.timers.tick(151);
     await microtasks();
     assert.equal(resolveCodeLens.mock.callCount(), 1);
   });
