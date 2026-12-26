@@ -132,17 +132,8 @@ describe("code-lens", () => {
     await microtasks();
 
     assert.equal(rowItems().length, 2);
-    assert.ok(
-      ((items, expected) => items.some((item) => isDeepStrictEqual(item, expected)))(textsByRow(), [
-        "3 references",
-        "run test",
-      ]),
-    );
-    assert.ok(
-      ((items, expected) => items.some((item) => isDeepStrictEqual(item, expected)))(textsByRow(), [
-        "1 reference",
-      ]),
-    );
+    assert.ok(textsByRow().some((item) => isDeepStrictEqual(item, ["3 references", "run test"])));
+    assert.ok(textsByRow().some((item) => isDeepStrictEqual(item, ["1 reference"])));
 
     const state = manager.states.get(editor);
     assert.deepEqual([...state.rows.keys()].sort(), [0, 2]);
