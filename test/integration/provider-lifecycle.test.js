@@ -82,7 +82,7 @@ describe("code-lens provider connection lifetime", () => {
     assert.deepEqual(titles(), ["updated"]);
     second.dispose();
     await settle();
-    assert.ok(entry.listeners() === 0);
+    assert.equal(entry.listeners(), 0);
     assert.deepEqual(titles(), []);
   });
 
@@ -95,7 +95,7 @@ describe("code-lens provider connection lifetime", () => {
     const invalidate = t.mock.fn();
     disposables.add(registry.onDidInvalidate(invalidate));
     await lumine.packages.deactivatePackage("code-lens");
-    assert.ok(entry.listeners() === 0);
+    assert.equal(entry.listeners(), 0);
     entry.callbacks.forEach((callback) => callback({ editor }));
     assert.equal(invalidate.mock.callCount(), 0);
     assert.deepEqual(titles(), []);
@@ -171,7 +171,7 @@ describe("code-lens provider connection lifetime", () => {
     provide(entry.payload);
     await deactivation;
     await settle();
-    assert.ok(entry.listeners() === 0);
+    assert.equal(entry.listeners(), 0);
     assert.deepEqual(titles(), []);
   });
 

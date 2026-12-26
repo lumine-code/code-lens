@@ -152,6 +152,6 @@ describe("Code Lens manager request ownership", () => {
         .filter((item) => item.getProperties().item?.classList?.contains("code-lens")),
       [],
     );
-    assert.ok(manager.states.size === 0);
+    assert.equal(manager.states.size, 0);
   });
 });

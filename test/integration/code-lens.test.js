@@ -98,7 +98,7 @@ describe("code-lens", () => {
     await microtasks();
     manager.fetchEditor(editor);
     await microtasks();
-    assert.ok(rowItems().length === 0);
+    assert.equal(rowItems().length, 0);
     assert.equal(codeLenses.mock.callCount(), calls);
     editor.setGrammar(grammar);
     await microtasks();
@@ -296,7 +296,7 @@ describe("code-lens", () => {
     await microtasks();
 
     assert.equal(codeLenses.mock.callCount(), 0);
-    assert.ok(manager.states.get(editor).rows.size === 0);
+    assert.equal(manager.states.get(editor).rows.size, 0);
 
     // Turning it back on fetches without waiting for an edit.
     lumine.config.set("code-lens.enabled", true);
@@ -313,7 +313,7 @@ describe("code-lens", () => {
     const rootScope = editor.getRootScopeDescriptor().getScopesArray()[0];
     lumine.config.set("code-lens.enabled", false, { scopeSelector: `.${rootScope}` });
     await microtasks();
-    assert.ok(manager.states.get(editor).rows.size === 0);
+    assert.equal(manager.states.get(editor).rows.size, 0);
   });
 
   it("keeps the other providers rendering when one throws", async () => {
@@ -338,6 +338,6 @@ describe("code-lens", () => {
 
     subscription.dispose();
     await microtasks();
-    assert.ok(rowItems().length === 0);
+    assert.equal(rowItems().length, 0);
   });
 });

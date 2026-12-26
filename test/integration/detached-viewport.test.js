@@ -5,7 +5,6 @@ beforeEach((t) => {
   tick = (ms) => t.mock.timers.tick(ms);
 });
 const assert = require("node:assert/strict");
-const { isDeepStrictEqual } = require("node:util");
 const path = require("node:path");
 
 describe("Viewport tracking across editor windows", () => {
@@ -61,12 +60,7 @@ describe("Viewport tracking across editor windows", () => {
     await lumine.workspace.movePaneItem(editor, {
       targetPane: extra.getEditorContainer().getActivePane(),
     });
-    assert.ok(
-      ((calls, expected) => calls.some((call) => isDeepStrictEqual(call.arguments, expected)))(
-        clear.mock.calls,
-        [sourceTimer.result],
-      ),
-    );
+    globalThis.assertCalledWith(clear, sourceTimer.result);
     assert.equal(visibilityBindings[0].dispose.mock.callCount(), 1);
     assert.equal(visibilityBindings.length, 2);
     assert.equal(element.ownerDocument.defaultView, target);
