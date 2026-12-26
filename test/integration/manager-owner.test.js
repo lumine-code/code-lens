@@ -41,11 +41,7 @@ describe("Code Lens manager request ownership", () => {
 
   it("does not invoke a provider after its documented scope getter retires the manager", async (t) => {
     let armed = false;
-    const codeLenses = t.mock.fn(
-      ((value) => () => {
-        return Promise.resolve(value);
-      })([]),
-    );
+    const codeLenses = t.mock.fn(globalThis.mockResult.resolve([]));
     provide({
       get grammarScopes() {
         if (armed) main.deactivate();

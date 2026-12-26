@@ -84,11 +84,7 @@ describe("code-lens", () => {
 
   it("clears lenses and suspends providers for None until a grammar is selected", async (t) => {
     const grammar = editor.getGrammar();
-    const codeLenses = t.mock.fn(
-      ((value) => () => {
-        return value;
-      })([lensAt(0, "reference")]),
-    );
+    const codeLenses = t.mock.fn(globalThis.mockResult.value([lensAt(0, "reference")]));
     addProvider({ codeLenses });
     await microtasks();
     assert.equal(rowItems().length, 1);
@@ -108,11 +104,7 @@ describe("code-lens", () => {
 
   it("retires an older edit debounce before resuming the same grammar", async (t) => {
     const grammar = editor.getGrammar();
-    const codeLenses = t.mock.fn(
-      ((value) => () => {
-        return value;
-      })([lensAt(0, "reference")]),
-    );
+    const codeLenses = t.mock.fn(globalThis.mockResult.value([lensAt(0, "reference")]));
     addProvider({ codeLenses });
     await microtasks();
     manager.scheduleFetch(manager.states.get(editor));
@@ -287,11 +279,7 @@ describe("code-lens", () => {
 
   it("asks no provider and renders nothing while the setting is off", async (t) => {
     lumine.config.set("code-lens.enabled", false);
-    const codeLenses = t.mock.fn(
-      ((value) => () => {
-        return Promise.resolve(value);
-      })([lensAt(0, "hidden")]),
-    );
+    const codeLenses = t.mock.fn(globalThis.mockResult.resolve([lensAt(0, "hidden")]));
     addProvider({ codeLenses });
     await microtasks();
 
