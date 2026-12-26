@@ -1,8 +1,16 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+let tick;
+beforeEach((t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  tick = (ms) => t.mock.timers.tick(ms);
+});
+const assert = require("node:assert/strict");
+const { isDeepStrictEqual } = require("node:util");
 const os = require("os");
 const path = require("path");
 const { CompositeDisposable, Emitter } = require("lumine");
 
-const packageRoot = path.join(__dirname, "..");
+const packageRoot = path.join(__dirname, "../..");
 
 // Flushes pending microtasks so the fetch/resolve chains settle without
 // advancing the fake clock.
@@ -31,7 +39,7 @@ describe("code-lens", () => {
     const workspaceElement = lumine.workspace.getElement();
     workspaceElement.style.width = "800px";
     workspaceElement.style.height = "400px";
-    jasmine.attachToDOM(workspaceElement);
+    globalThis.attachToDOM(workspaceElement);
     disposables = new CompositeDisposable();
     lumine.notifications.clear();
 
@@ -74,40 +82,48 @@ describe("code-lens", () => {
   const textsByRow = () =>
     [...rowItems()].map((item) => [...item.children].map((a) => a.textContent));
 
-  it("clears lenses and suspends providers for None until a grammar is selected", async () => {
+  it("clears lenses and suspends providers for None until a grammar is selected", async (t) => {
     const grammar = editor.getGrammar();
-    const codeLenses = jasmine.createSpy("lenses").and.returnValue([lensAt(0, "reference")]);
+    const codeLenses = t.mock.fn(
+      ((value) => () => {
+        return value;
+      })([lensAt(0, "reference")]),
+    );
     addProvider({ codeLenses });
     await microtasks();
-    expect(rowItems().length).toBe(1);
-    const calls = codeLenses.calls.count();
+    assert.equal(rowItems().length, 1);
+    const calls = codeLenses.mock.callCount();
     editor.setGrammar(lumine.grammars.nullGrammar);
-    expect(lumine.commands.canDispatch(editor.getElement(), "code-lens:refresh")).toBeFalse();
+    assert.equal(lumine.commands.canDispatch(editor.getElement(), "code-lens:refresh"), false);
     await microtasks();
     manager.fetchEditor(editor);
     await microtasks();
-    expect(rowItems().length).toBe(0);
-    expect(codeLenses.calls.count()).toBe(calls);
+    assert.ok(rowItems().length === 0);
+    assert.equal(codeLenses.mock.callCount(), calls);
     editor.setGrammar(grammar);
     await microtasks();
-    expect(codeLenses.calls.count()).toBeGreaterThan(calls);
-    expect(rowItems().length).toBe(1);
+    assert.ok(codeLenses.mock.callCount() > calls);
+    assert.equal(rowItems().length, 1);
   });
 
-  it("retires an older edit debounce before resuming the same grammar", async () => {
+  it("retires an older edit debounce before resuming the same grammar", async (t) => {
     const grammar = editor.getGrammar();
-    const codeLenses = jasmine.createSpy("lenses").and.returnValue([lensAt(0, "reference")]);
+    const codeLenses = t.mock.fn(
+      ((value) => () => {
+        return value;
+      })([lensAt(0, "reference")]),
+    );
     addProvider({ codeLenses });
     await microtasks();
     manager.scheduleFetch(manager.states.get(editor));
     editor.setGrammar(lumine.grammars.nullGrammar);
     editor.setGrammar(grammar);
     await microtasks();
-    const resumed = codeLenses.calls.count();
-    advanceClock(1001);
+    const resumed = codeLenses.mock.callCount();
+    tick(1001);
     await microtasks();
-    expect(codeLenses.calls.count()).toBe(resumed);
-    expect(rowItems().length).toBe(1);
+    assert.equal(codeLenses.mock.callCount(), resumed);
+    assert.equal(rowItems().length, 1);
   });
 
   it("renders lenses as block decorations grouped per row", async () => {
@@ -120,14 +136,23 @@ describe("code-lens", () => {
     });
     await microtasks();
 
-    expect(rowItems().length).toBe(2);
-    expect(textsByRow()).toContain(["3 references", "run test"]);
-    expect(textsByRow()).toContain(["1 reference"]);
+    assert.equal(rowItems().length, 2);
+    assert.ok(
+      ((items, expected) => items.some((item) => isDeepStrictEqual(item, expected)))(textsByRow(), [
+        "3 references",
+        "run test",
+      ]),
+    );
+    assert.ok(
+      ((items, expected) => items.some((item) => isDeepStrictEqual(item, expected)))(textsByRow(), [
+        "1 reference",
+      ]),
+    );
 
     const state = manager.states.get(editor);
-    expect([...state.rows.keys()].sort()).toEqual([0, 2]);
-    expect(state.rows.get(0).decoration.getProperties().type).toBe("block");
-    expect(state.rows.get(0).decoration.getProperties().position).toBe("before");
+    assert.deepEqual([...state.rows.keys()].sort(), [0, 2]);
+    assert.equal(state.rows.get(0).decoration.getProperties().type, "block");
+    assert.equal(state.rows.get(0).decoration.getProperties().position, "before");
   });
 
   it("stacks the lenses of several providers on one row, highest priority first", async () => {
@@ -135,10 +160,10 @@ describe("code-lens", () => {
     addProvider({ priority: 5, codeLenses: async () => [lensAt(0, "from high")] });
     await microtasks();
 
-    expect(textsByRow()).toEqual([["from high", "from low"]]);
+    assert.deepEqual(textsByRow(), [["from high", "from low"]]);
   });
 
-  it("shows a placeholder for an unresolved lens and resolves it on viewport entry", async () => {
+  it("shows a placeholder for an unresolved lens and resolves it on viewport entry", async (t) => {
     const row = 180;
     editor.setText("const value = 1;\n".repeat(220));
     editor.setScrollTopRow(0);
@@ -148,18 +173,20 @@ describe("code-lens", () => {
       { description: "the editor's initial viewport" },
     );
     // Let the edit's own stopped-changing event settle before testing the scroll timer.
-    advanceClock(editor.getBuffer().stoppedChangingDelay + 1);
-    expect(manager.tracker.visibleRangeForEditor(editor)[1]).toBeLessThan(row);
+    tick(editor.getBuffer().stoppedChangingDelay + 1);
+    assert.ok(manager.tracker.visibleRangeForEditor(editor)[1] < row);
 
-    const resolveCodeLens = jasmine
-      .createSpy("resolveCodeLens")
-      .and.callFake(async (lens) => ({ ...lens, title: "Resolved", execute() {} }));
+    const resolveCodeLens = t.mock.fn(async (lens) => ({
+      ...lens,
+      title: "Resolved",
+      execute() {},
+    }));
     addProvider({ codeLenses: async () => [lensAt(row, null, { data: 7 })], resolveCodeLens });
     await microtasks();
 
     const entry = manager.states.get(editor).rows.get(row);
-    expect(entry.item.children[0].textContent).toBe("…");
-    expect(resolveCodeLens).not.toHaveBeenCalled();
+    assert.equal(entry.item.children[0].textContent, "…");
+    assert.equal(resolveCodeLens.mock.callCount(), 0);
 
     editor.setScrollTopRow(row - 2);
     await waitForFrames(
@@ -169,26 +196,26 @@ describe("code-lens", () => {
       },
       { description: "the lens row to be visible" },
     );
-    expect(resolveCodeLens).not.toHaveBeenCalled();
-    advanceClock(151);
+    assert.equal(resolveCodeLens.mock.callCount(), 0);
+    tick(151);
     await microtasks();
-    expect(resolveCodeLens.calls.count()).toBe(1);
-    const [resolvedLens, resolvedEditor] = resolveCodeLens.calls.argsFor(0);
-    expect(resolvedLens?.data).toBe(7);
-    expect(resolvedEditor).toBe(editor);
-    expect(entry.item.children[0].textContent).toBe("Resolved");
+    assert.equal(resolveCodeLens.mock.callCount(), 1);
+    const [resolvedLens, resolvedEditor] = resolveCodeLens.mock.calls[0].arguments;
+    assert.equal(resolvedLens?.data, 7);
+    assert.equal(resolvedEditor, editor);
+    assert.equal(entry.item.children[0].textContent, "Resolved");
 
     editor.setScrollTopRow(row - 3);
-    advanceClock(151);
+    tick(151);
     await microtasks();
-    expect(resolveCodeLens.calls.count()).toBe(1);
+    assert.equal(resolveCodeLens.mock.callCount(), 1);
   });
 
   it("drops a titleless lens from a provider that cannot resolve it", async () => {
     addProvider({ codeLenses: async () => [lensAt(0, null), lensAt(1, "kept")] });
     await microtasks();
 
-    expect(textsByRow()).toEqual([["kept"]]);
+    assert.deepEqual(textsByRow(), [["kept"]]);
   });
 
   it("refreshes in place on invalidation, keeping the marker and item of a surviving row", async () => {
@@ -204,16 +231,16 @@ describe("code-lens", () => {
     provider.invalidate({ editor });
     await microtasks();
 
-    expect(state.rows.get(0)).toBe(survivor);
-    expect(state.rows.get(0).marker.isDestroyed()).toBe(false);
-    expect(state.rows.get(0).decoration).toBe(survivor.decoration);
-    expect(state.rows.get(0).item.children[0].textContent).toBe("3 references");
-    expect(removed.marker.isDestroyed()).toBe(true);
-    expect([...state.rows.keys()].sort()).toEqual([0, 1]);
+    assert.equal(state.rows.get(0), survivor);
+    assert.equal(state.rows.get(0).marker.isDestroyed(), false);
+    assert.equal(state.rows.get(0).decoration, survivor.decoration);
+    assert.equal(state.rows.get(0).item.children[0].textContent, "3 references");
+    assert.equal(removed.marker.isDestroyed(), true);
+    assert.deepEqual([...state.rows.keys()].sort(), [0, 1]);
   });
 
-  it("runs the lens on click, and does nothing for a lens with nothing to run", async () => {
-    const execute = jasmine.createSpy("execute");
+  it("runs the lens on click, and does nothing for a lens with nothing to run", async (t) => {
+    const execute = t.mock.fn();
     addProvider({
       codeLenses: async () => [lensAt(0, "run test", { execute }), lensAt(1, "a label")],
     });
@@ -224,13 +251,13 @@ describe("code-lens", () => {
 
     click(editor.getElement().querySelector(".code-lens a"));
     await microtasks();
-    expect(execute.calls.count()).toBe(1);
+    assert.equal(execute.mock.callCount(), 1);
 
     const label = manager.states.get(editor).rows.get(1).item.children[0];
-    expect(label.classList.contains("code-lens-inert")).toBe(true);
+    assert.equal(label.classList.contains("code-lens-inert"), true);
     click(label);
     await microtasks();
-    expect(execute.calls.count()).toBe(1);
+    assert.equal(execute.mock.callCount(), 1);
   });
 
   it("reports a failing lens command in one dismissable error notification", async () => {
@@ -252,37 +279,41 @@ describe("code-lens", () => {
     await microtasks();
 
     const notifications = lumine.notifications.getNotifications();
-    expect(notifications.length).toBe(1);
-    expect(notifications[0].getType()).toBe("error");
-    expect(notifications[0].isDismissable()).toBe(true);
-    expect(notifications[0].getOptions().detail).toBe("no can do");
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0].getType(), "error");
+    assert.equal(notifications[0].isDismissable(), true);
+    assert.equal(notifications[0].getOptions().detail, "no can do");
   });
 
-  it("asks no provider and renders nothing while the setting is off", async () => {
+  it("asks no provider and renders nothing while the setting is off", async (t) => {
     lumine.config.set("code-lens.enabled", false);
-    const codeLenses = jasmine.createSpy("codeLenses").and.resolveTo([lensAt(0, "hidden")]);
+    const codeLenses = t.mock.fn(
+      ((value) => () => {
+        return Promise.resolve(value);
+      })([lensAt(0, "hidden")]),
+    );
     addProvider({ codeLenses });
     await microtasks();
 
-    expect(codeLenses).not.toHaveBeenCalled();
-    expect(manager.states.get(editor).rows.size).toBe(0);
+    assert.equal(codeLenses.mock.callCount(), 0);
+    assert.ok(manager.states.get(editor).rows.size === 0);
 
     // Turning it back on fetches without waiting for an edit.
     lumine.config.set("code-lens.enabled", true);
     await microtasks();
-    expect(codeLenses).toHaveBeenCalled();
-    expect(textsByRow()).toEqual([["hidden"]]);
+    assert.ok(codeLenses.mock.callCount() > 0);
+    assert.deepEqual(textsByRow(), [["hidden"]]);
   });
 
   it("reacts immediately when a scoped-only override changes", async () => {
     addProvider({ codeLenses: async () => [lensAt(0, "visible")] });
     await microtasks();
-    expect(textsByRow()).toEqual([["visible"]]);
+    assert.deepEqual(textsByRow(), [["visible"]]);
 
     const rootScope = editor.getRootScopeDescriptor().getScopesArray()[0];
     lumine.config.set("code-lens.enabled", false, { scopeSelector: `.${rootScope}` });
     await microtasks();
-    expect(manager.states.get(editor).rows.size).toBe(0);
+    assert.ok(manager.states.get(editor).rows.size === 0);
   });
 
   it("keeps the other providers rendering when one throws", async () => {
@@ -295,7 +326,7 @@ describe("code-lens", () => {
     addProvider({ priority: 1, codeLenses: async () => [lensAt(0, "still here")] });
     await microtasks();
 
-    expect(textsByRow()).toEqual([["still here"]]);
+    assert.deepEqual(textsByRow(), [["still here"]]);
   });
 
   it("drops everything a provider rendered once it is disposed", async () => {
@@ -303,10 +334,10 @@ describe("code-lens", () => {
       codeLenses: async () => [lensAt(0, "temporary")],
     });
     await microtasks();
-    expect(rowItems().length).toBe(1);
+    assert.equal(rowItems().length, 1);
 
     subscription.dispose();
     await microtasks();
-    expect(rowItems().length).toBe(0);
+    assert.ok(rowItems().length === 0);
   });
 });

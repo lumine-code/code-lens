@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const { Disposable } = require("lumine");
 
 describe("Code Lens manager request ownership", () => {
@@ -19,7 +21,7 @@ describe("Code Lens manager request ownership", () => {
     for (let i = 0; i < 40; i++) await Promise.resolve();
   };
   beforeEach(async () => {
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     editor = await lumine.workspace.open();
     editor.setText("owned lens\n");
     main = (await lumine.packages.activatePackage("code-lens")).mainModule;
@@ -37,9 +39,13 @@ describe("Code Lens manager request ownership", () => {
     return lease;
   }
 
-  it("does not invoke a provider after its documented scope getter retires the manager", async () => {
+  it("does not invoke a provider after its documented scope getter retires the manager", async (t) => {
     let armed = false;
-    const codeLenses = jasmine.createSpy("retired lens fetch").and.resolveTo([]);
+    const codeLenses = t.mock.fn(
+      ((value) => () => {
+        return Promise.resolve(value);
+      })([]),
+    );
     provide({
       get grammarScopes() {
         if (armed) main.deactivate();
@@ -48,20 +54,20 @@ describe("Code Lens manager request ownership", () => {
       codeLenses,
     });
     await settle();
-    codeLenses.calls.reset();
+    codeLenses.mock.resetCalls();
     armed = true;
 
     manager.fetchEditor(editor);
     await settle();
 
-    expect(codeLenses).not.toHaveBeenCalled();
+    assert.equal(codeLenses.mock.callCount(), 0);
   });
 
-  it("does not execute a withdrawn visible source while another refetch remains pending", async () => {
+  it("does not execute a withdrawn visible source while another refetch remains pending", async (t) => {
     let delayed = false,
       finish;
     provide({ codeLenses: () => (delayed ? new Promise((resolve) => (finish = resolve)) : []) });
-    const execute = jasmine.createSpy("withdrawn command");
+    const execute = t.mock.fn();
     const old = provide({ codeLenses: () => [lens("Old action", { execute })] });
     await settle();
     const entry = manager.states.get(editor).rows.get(0);
@@ -69,12 +75,12 @@ describe("Code Lens manager request ownership", () => {
     delayed = true;
 
     old.dispose();
-    expect(entry.marker.isDestroyed()).toBe(true);
-    expect(manager.states.get(editor).rows.has(0)).toBe(false);
+    assert.equal(entry.marker.isDestroyed(), true);
+    assert.equal(manager.states.get(editor).rows.has(0), false);
     manager.didClick(entry, { target: anchor, preventDefault() {} });
     await settle();
 
-    expect(execute).not.toHaveBeenCalled();
+    assert.equal(execute.mock.callCount(), 0);
     finish([]);
     await settle();
   });
@@ -101,7 +107,7 @@ describe("Code Lens manager request ownership", () => {
     finishResolve(lens("Retired resolve"));
     await settle();
 
-    expect(entry.item.textContent).not.toContain("Retired resolve");
+    assert.ok(!entry.item.textContent.includes("Retired resolve"));
     finishFetch([]);
     await settle();
   });
@@ -119,7 +125,7 @@ describe("Code Lens manager request ownership", () => {
 
     main.deactivate();
 
-    expect(main.manager).toBe(replacement);
+    assert.equal(main.manager, replacement);
     if (main.manager !== replacement) replacement.dispose();
   });
 
@@ -140,11 +146,12 @@ describe("Code Lens manager request ownership", () => {
     });
     await settle();
 
-    expect(
+    assert.deepEqual(
       editor
         .getDecorations({ type: "block" })
         .filter((item) => item.getProperties().item?.classList?.contains("code-lens")),
-    ).toEqual([]);
-    expect(manager.states.size).toBe(0);
+      [],
+    );
+    assert.ok(manager.states.size === 0);
   });
 });

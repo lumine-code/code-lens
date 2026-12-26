@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 describe("Code Lens resolution in an already visible viewport", () => {
   // Analysis fixtures use a real grammar; None deliberately disables this package.
   beforeEach(async () => {
@@ -15,21 +17,21 @@ describe("Code Lens resolution in an already visible viewport", () => {
     ],
   });
 
-  beforeEach(async () => {
+  beforeEach(async (t) => {
     for (const method of ["openExternal", "openPath", "showItemInFolder", "openApplication"]) {
-      spyOn(lumine.shell, method).and.resolveTo();
+      t.mock.method(lumine.shell, method, async () => {});
     }
-    spyOn(lumine.application, "openWindow").and.resolveTo();
+    t.mock.method(lumine.application, "openWindow", async () => {});
     const workspace = lumine.workspace.getElement();
     workspace.style.width = "800px";
     workspace.style.height = "400px";
-    jasmine.attachToDOM(workspace);
+    globalThis.attachToDOM(workspace);
     editor = await lumine.workspace.open();
     editor.setText("visible symbol\n");
     await waitForFrames(() => editor.getElement().isVisible());
     main = (await lumine.packages.activatePackage("code-lens")).mainModule;
     await settle();
-    expect(main.manager.tracker.visibleRangeForEditor(editor)).not.toBeNull();
+    assert.notEqual(main.manager.tracker.visibleRangeForEditor(editor), null);
   });
 
   afterEach(() => {
@@ -37,11 +39,9 @@ describe("Code Lens resolution in an already visible viewport", () => {
     lease = null;
   });
 
-  it("resolves an asynchronous result without requiring scrolling or typing", async () => {
+  it("resolves an asynchronous result without requiring scrolling or typing", async (t) => {
     let finish;
-    const resolve = jasmine
-      .createSpy("resolve visible lens")
-      .and.callFake(async (item) => ({ ...item, title: "3 references" }));
+    const resolve = t.mock.fn(async (item) => ({ ...item, title: "3 references" }));
     lease = lumine.packages.serviceHub.provide("code-lens.provider", "1.0.0", {
       codeLenses: () =>
         new Promise((done) => {
@@ -52,15 +52,13 @@ describe("Code Lens resolution in an already visible viewport", () => {
     await settle();
     finish([lens()]);
     await settle();
-    expect(resolve.calls.count()).toBe(1);
-    expect(main.manager.states.get(editor).rows.get(0).item.textContent).toBe("3 references");
+    assert.equal(resolve.mock.callCount(), 1);
+    assert.equal(main.manager.states.get(editor).rows.get(0).item.textContent, "3 references");
   });
 
-  it("resolves a refreshed placeholder while retaining the visible row", async () => {
+  it("resolves a refreshed placeholder while retaining the visible row", async (t) => {
     let current = { ...lens(), title: "Before refresh" };
-    const resolve = jasmine
-      .createSpy("resolve refreshed lens")
-      .and.callFake(async (item) => ({ ...item, title: "After refresh" }));
+    const resolve = t.mock.fn(async (item) => ({ ...item, title: "After refresh" }));
     lease = lumine.packages.serviceHub.provide("code-lens.provider", "1.0.0", {
       codeLenses: () => [current],
       resolveCodeLens: resolve,
@@ -70,27 +68,25 @@ describe("Code Lens resolution in an already visible viewport", () => {
     current = lens();
     lumine.commands.dispatch(editor.getElement(), "code-lens:refresh");
     await settle();
-    expect(main.manager.states.get(editor).rows.get(0)).toBe(entry);
-    expect(resolve.calls.count()).toBe(1);
-    expect(entry.item.textContent).toBe("After refresh");
+    assert.equal(main.manager.states.get(editor).rows.get(0), entry);
+    assert.equal(resolve.mock.callCount(), 1);
+    assert.equal(entry.item.textContent, "After refresh");
   });
 
-  it("defers a hidden editor's placeholder until its tab is revealed", async () => {
+  it("defers a hidden editor's placeholder until its tab is revealed", async (t) => {
     await lumine.workspace.open();
     await waitForFrames(() => !editor.getElement().isVisible());
-    expect(main.manager.tracker.visibleRangeForEditor(editor)).toBeNull();
-    const resolve = jasmine
-      .createSpy("resolve revealed lens")
-      .and.callFake(async (item) => ({ ...item, title: "Revealed" }));
+    assert.equal(main.manager.tracker.visibleRangeForEditor(editor), null);
+    const resolve = t.mock.fn(async (item) => ({ ...item, title: "Revealed" }));
     lease = lumine.packages.serviceHub.provide("code-lens.provider", "1.0.0", {
       codeLenses: (target) => (target === editor ? [lens()] : []),
       resolveCodeLens: resolve,
     });
     await settle();
-    expect(resolve).not.toHaveBeenCalled();
+    assert.equal(resolve.mock.callCount(), 0);
     await lumine.workspace.open(editor);
-    await waitForFrames(() => resolve.calls.count() === 1);
+    await waitForFrames(() => resolve.mock.callCount() === 1);
     await settle();
-    expect(main.manager.states.get(editor).rows.get(0).item.textContent).toBe("Revealed");
+    assert.equal(main.manager.states.get(editor).rows.get(0).item.textContent, "Revealed");
   });
 });

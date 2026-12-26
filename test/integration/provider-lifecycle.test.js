@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const path = require("path");
 const { CompositeDisposable, Emitter } = require("lumine");
 
@@ -13,10 +15,10 @@ describe("code-lens provider connection lifetime", () => {
 
   let main, editor, hub, consumer, disposables;
   beforeEach(async () => {
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     editor = await lumine.workspace.open();
     editor.setText("function example() {}\n");
-    ({ mainModule: main } = await lumine.packages.activatePackage(path.join(__dirname, "..")));
+    ({ mainModule: main } = await lumine.packages.activatePackage(path.join(__dirname, "../..")));
     hub = new lumine.packages.serviceHub.constructor();
     consumer = hub.consume("code-lens.provider", "^1.0.0", (provider) =>
       main.consumeCodeLens(provider),
@@ -28,13 +30,13 @@ describe("code-lens provider connection lifetime", () => {
     await lumine.packages.deactivatePackage("code-lens");
     for (const open of lumine.workspace.getTextEditors()) open.destroy();
   });
-  function provider() {
+  function exampleProvider(t) {
     const emitter = new Emitter();
     disposables.add(emitter);
     let title = "first";
     const callbacks = [];
     const payload = {
-      codeLenses: jasmine.createSpy("codeLenses").and.callFake(async () => [
+      codeLenses: t.mock.fn(async () => [
         {
           title,
           range: [
@@ -66,41 +68,41 @@ describe("code-lens provider connection lifetime", () => {
   const titles = () =>
     [...editor.getElement().querySelectorAll(".code-lens a")].map((item) => item.textContent);
 
-  it("shares one rendered provider and invalidation subscription until the final hub edge ends", async () => {
-    const entry = provider();
+  it("shares one rendered provider and invalidation subscription until the final hub edge ends", async (t) => {
+    const entry = exampleProvider(t);
     const first = provide(entry.payload),
       second = provide(entry.payload);
     await settle();
-    expect(entry.listeners()).toBe(1);
-    expect(titles()).toEqual(["first"]);
+    assert.equal(entry.listeners(), 1);
+    assert.deepEqual(titles(), ["first"]);
     first.dispose();
-    expect(entry.listeners()).toBe(1);
+    assert.equal(entry.listeners(), 1);
     entry.invalidate("updated");
     await settle();
-    expect(titles()).toEqual(["updated"]);
+    assert.deepEqual(titles(), ["updated"]);
     second.dispose();
     await settle();
-    expect(entry.listeners()).toBe(0);
-    expect(titles()).toEqual([]);
+    assert.ok(entry.listeners() === 0);
+    assert.deepEqual(titles(), []);
   });
 
-  it("retires all subscriptions and ignores saved callbacks after package deactivation", async () => {
-    const entry = provider();
+  it("retires all subscriptions and ignores saved callbacks after package deactivation", async (t) => {
+    const entry = exampleProvider(t);
     provide(entry.payload);
     provide(entry.payload);
     await settle();
     const registry = main.manager.registry;
-    const invalidate = jasmine.createSpy("retired invalidation");
+    const invalidate = t.mock.fn();
     disposables.add(registry.onDidInvalidate(invalidate));
     await lumine.packages.deactivatePackage("code-lens");
-    expect(entry.listeners()).toBe(0);
+    assert.ok(entry.listeners() === 0);
     entry.callbacks.forEach((callback) => callback({ editor }));
-    expect(invalidate).not.toHaveBeenCalled();
-    expect(titles()).toEqual([]);
+    assert.equal(invalidate.mock.callCount(), 0);
+    assert.deepEqual(titles(), []);
   });
 
-  it("keeps a replacement registration when an old manual lease is disposed", async () => {
-    const entry = provider();
+  it("keeps a replacement registration when an old manual lease is disposed", async (t) => {
+    const entry = exampleProvider(t);
     const registry = main.manager.registry;
     const oldLease = registry.addProvider(entry.payload);
     disposables.add(oldLease);
@@ -108,30 +110,30 @@ describe("code-lens provider connection lifetime", () => {
     provide(entry.payload);
     oldLease.dispose();
     await settle();
-    expect(entry.listeners()).toBe(1);
-    expect(titles()).toEqual(["first"]);
-    entry.payload.codeLenses.calls.reset();
+    assert.equal(entry.listeners(), 1);
+    assert.deepEqual(titles(), ["first"]);
+    entry.payload.codeLenses.mock.resetCalls();
     entry.callbacks[0]({ editor });
     await settle();
-    expect(entry.payload.codeLenses).not.toHaveBeenCalled();
+    assert.equal(entry.payload.codeLenses.mock.callCount(), 0);
   });
 
-  it("keeps a current package generation independent of retained old leases", async () => {
-    const entry = provider();
+  it("keeps a current package generation independent of retained old leases", async (t) => {
+    const entry = exampleProvider(t);
     const oldLease = main.consumeCodeLens(entry.payload);
     disposables.add(oldLease);
     await lumine.packages.deactivatePackage("code-lens");
-    ({ mainModule: main } = await lumine.packages.activatePackage(path.join(__dirname, "..")));
+    ({ mainModule: main } = await lumine.packages.activatePackage(path.join(__dirname, "../..")));
     provide(entry.payload);
     oldLease.dispose();
     await settle();
-    expect(entry.listeners()).toBe(1);
-    expect(titles()).toEqual(["first"]);
+    assert.equal(entry.listeners(), 1);
+    assert.deepEqual(titles(), ["first"]);
   });
 
-  it("reads changing grammar scopes and priorities without replacing shared subscriptions", async () => {
-    const first = provider(),
-      second = provider();
+  it("reads changing grammar scopes and priorities without replacing shared subscriptions", async (t) => {
+    const first = exampleProvider(t),
+      second = exampleProvider(t);
     let scopes = [],
       priority = 1;
     Object.defineProperties(first.payload, {
@@ -144,21 +146,21 @@ describe("code-lens provider connection lifetime", () => {
     provide(second.payload);
     second.invalidate("second");
     await settle();
-    expect(titles()).toEqual(["second"]);
+    assert.deepEqual(titles(), ["second"]);
     scopes = [editor.getGrammar().scopeName];
     first.invalidate("first");
     await settle();
-    expect(titles()).toEqual(["second", "first"]);
+    assert.deepEqual(titles(), ["second", "first"]);
     priority = 3;
     first.invalidate("higher");
     await settle();
-    expect(titles()).toEqual(["higher", "second"]);
-    expect(first.listeners()).toBe(1);
-    expect(second.listeners()).toBe(1);
+    assert.deepEqual(titles(), ["higher", "second"]);
+    assert.equal(first.listeners(), 1);
+    assert.equal(second.listeners(), 1);
   });
 
-  it("releases a subscription returned after its package was deactivated during registration", async () => {
-    const entry = provider();
+  it("releases a subscription returned after its package was deactivated during registration", async (t) => {
+    const entry = exampleProvider(t);
     const subscribe = entry.payload.onDidInvalidate;
     let deactivation;
     entry.payload.onDidInvalidate = (callback) => {
@@ -169,23 +171,26 @@ describe("code-lens provider connection lifetime", () => {
     provide(entry.payload);
     await deactivation;
     await settle();
-    expect(entry.listeners()).toBe(0);
-    expect(titles()).toEqual([]);
+    assert.ok(entry.listeners() === 0);
+    assert.deepEqual(titles(), []);
   });
 
-  it("rolls back a failed invalidation registration and allows a later retry", async () => {
-    const entry = provider();
+  it("rolls back a failed invalidation registration and allows a later retry", async (t) => {
+    const entry = exampleProvider(t);
     const subscribe = entry.payload.onDidInvalidate;
     entry.payload.onDidInvalidate = () => {
       throw new Error("cannot subscribe");
     };
-    expect(() => main.consumeCodeLens(entry.payload)).toThrowError("cannot subscribe");
-    expect(main.manager.registry.getAllProvidersForEditor(editor)).toEqual([]);
+    assert.throws(
+      () => main.consumeCodeLens(entry.payload),
+      (error) => error instanceof Error && error.message === "cannot subscribe",
+    );
+    assert.deepEqual(main.manager.registry.getAllProvidersForEditor(editor), []);
     entry.payload.onDidInvalidate = subscribe;
     provide(entry.payload);
     await settle();
-    expect(entry.listeners()).toBe(1);
-    expect(titles()).toEqual(["first"]);
+    assert.equal(entry.listeners(), 1);
+    assert.deepEqual(titles(), ["first"]);
   });
 
   it("does not retain a provider when its validation getter deactivates the package", async () => {
@@ -197,6 +202,6 @@ describe("code-lens provider connection lifetime", () => {
       },
     };
     disposables.add(main.consumeCodeLens(payload));
-    expect(registry.getAllProvidersForEditor(editor)).toEqual([]);
+    assert.deepEqual(registry.getAllProvidersForEditor(editor), []);
   });
 });

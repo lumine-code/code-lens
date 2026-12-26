@@ -1,14 +1,17 @@
+const { beforeEach, describe, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
 // These guards also precede activation in the existing package specs.
-beforeEach(() => {
+beforeEach((t) => {
   for (const operation of ["openExternal", "openPath", "showItemInFolder", "openApplication"]) {
-    if (!jasmine.isSpy(lumine.shell[operation])) spyOn(lumine.shell, operation).and.resolveTo();
+    if (!(typeof lumine.shell[operation]?.mock?.callCount === "function"))
+      t.mock.method(lumine.shell, operation, async () => {});
   }
-  if (!jasmine.isSpy(lumine.application.openWindow))
-    spyOn(lumine.application, "openWindow").and.resolveTo();
+  if (!(typeof lumine.application.openWindow?.mock?.callCount === "function"))
+    t.mock.method(lumine.application, "openWindow", async () => {});
 });
 
 describe("Code Lens editor identity", () => {
@@ -38,7 +41,7 @@ describe("Code Lens editor identity", () => {
     scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(tempRoot, "code-lens-identity-")));
     for (const name of ["before.txt", "after.txt"])
       fs.writeFileSync(path.join(scratch, name), "symbol\n");
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     first = await lumine.workspace.open(path.join(scratch, "before.txt"));
     first.getElement().setUpdatedSynchronously(true);
     firstPane = lumine.workspace.paneForItem(first);
@@ -86,9 +89,9 @@ describe("Code Lens editor identity", () => {
     lumine.commands.dispatch(second.getElement(), "code-lens:refresh");
     await settle();
 
-    expect(lumine.workspace.getActiveTextEditor()).toBe(first);
-    expect(calls).toEqual([second]);
-    expect(titles(second)).toEqual(["after.txt"]);
+    assert.equal(lumine.workspace.getActiveTextEditor(), first);
+    assert.deepEqual(calls, [second]);
+    assert.deepEqual(titles(second), ["after.txt"]);
   });
 
   it("does not refresh an editor for an unrelated workspace target", async () => {
@@ -101,23 +104,23 @@ describe("Code Lens editor identity", () => {
     calls.length = 0;
     lumine.commands.dispatch(lumine.workspace.getElement(), "code-lens:refresh");
     await settle();
-    expect(calls).toEqual([]);
-    expect(titles()).toEqual(["ordinary"]);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(titles(), ["ordinary"]);
   });
 
   it("refetches path-dependent lenses when the path changes without a text edit", async () => {
     provide((editor) => [lens(path.basename(editor.getPath()))]);
     await settle();
-    expect(titles()).toEqual(["before.txt"]);
+    assert.deepEqual(titles(), ["before.txt"]);
     const oldText = first.getText();
     const oldGrammar = first.getGrammar();
 
     first.getBuffer().setPath(path.join(scratch, "after.txt"));
     await settle();
 
-    expect(first.getText()).toBe(oldText);
-    expect(first.getGrammar()).toBe(oldGrammar);
-    expect(titles()).toEqual(["after.txt"]);
+    assert.equal(first.getText(), oldText);
+    assert.equal(first.getGrammar(), oldGrammar);
+    assert.deepEqual(titles(), ["after.txt"]);
   });
 
   it("rejects a pending response for the old path after the document is renamed", async () => {
@@ -136,7 +139,7 @@ describe("Code Lens editor identity", () => {
     oldRequest.resolve([lens("before.txt")]);
     await settle();
 
-    expect(currentRequest).toBeDefined();
-    expect(titles()).toEqual(["after.txt"]);
+    assert.notEqual(currentRequest, undefined);
+    assert.deepEqual(titles(), ["after.txt"]);
   });
 });
