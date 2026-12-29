@@ -368,7 +368,7 @@ describe("code-lens", () => {
     assert.equal(execute.mock.callCount(), 1);
   });
 
-  it("reports a failing lens command in one dismissable error notification", async () => {
+  it("reports a failing lens command in one persistent error notification", async () => {
     addProvider({
       codeLenses: async () => [
         lensAt(0, "boom", {
@@ -392,7 +392,7 @@ describe("code-lens", () => {
     const notifications = lumine.notifications.getNotifications();
     assert.equal(notifications.length, 1);
     assert.equal(notifications[0].getType(), "error");
-    assert.equal(notifications[0].isDismissable(), true);
+    assert.equal(notifications[0].isPersistent(), true);
     assert.equal(notifications[0].getOptions().detail, "no can do");
   });
 
