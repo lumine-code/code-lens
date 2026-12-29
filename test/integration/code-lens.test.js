@@ -60,13 +60,14 @@ describe("code-lens", () => {
   // A provider following the code-lens.provider contract: `grammarScopes` is a
   // getter, `codeLenses` answers for the whole buffer, and `resolveCodeLens`
   // only exists when the provider can complete a placeholder.
-  function addProvider({ codeLenses, resolveCodeLens, priority } = {}) {
+  function addProvider({ codeLenses, resolveCodeLens, priority, preserveMarkerOnReuse } = {}) {
     const emitter = new Emitter();
     const provider = {
       get grammarScopes() {
         return [editor.getGrammar().scopeName];
       },
       priority,
+      preserveMarkerOnReuse,
       codeLenses,
       onDidInvalidate: (fn) => emitter.on("invalidate", fn),
       invalidate: (event) => emitter.emit("invalidate", event),
@@ -245,6 +246,108 @@ describe("code-lens", () => {
     assert.equal(anchor.textContent, "Two");
     assert.equal(anchor.hasAttribute("title"), false);
     assert.equal(anchor.classList.contains("code-lens-inert"), true);
+  });
+
+  it("keeps a replayed row anchored through edits and undo, then accepts a fresh position", async (t) => {
+    const execute = t.mock.fn();
+    let lens = lensAt(1, "References", { execute });
+    const provider = addProvider({ codeLenses: () => [lens], preserveMarkerOnReuse: true });
+    await latestFetch();
+    const rows = manager.states.get(editor).rows;
+    const { marker, item, decoration } = rows.get(1);
+    const anchor = item.firstChild;
+    const check = async (row) => {
+      provider.invalidate({ editor });
+      await latestFetch();
+      const current = rows.get(1);
+      assert.ok(current.marker === marker, "Keep the original marker");
+      assert.ok(current.decoration === decoration, "Keep the original block decoration");
+      assert.ok(current.item === item && item.firstChild === anchor, "Keep the anchor DOM");
+      assert.equal(marker.getStartBufferPosition().row, row);
+    };
+    editor.getBuffer().insert([0, 0], "prefix\nprefix\n");
+    await check(3);
+    anchor.click();
+    await nextTurn();
+    assert.equal(execute.mock.callCount(), 1);
+    editor.undo();
+    await check(1);
+    editor.redo();
+    await check(3);
+    lens = lensAt(1, "References");
+    await check(1);
+    anchor.click();
+    await nextTurn();
+    assert.equal(execute.mock.callCount(), 1);
+  });
+
+  it("retries a replayed placeholder at its live position", async (t) => {
+    t.mock.method(manager.tracker, "visibleRangeForEditor", () => null);
+    const lens = lensAt(1, null);
+    let attempts = 0;
+    const provider = addProvider({
+      codeLenses: () => [lens],
+      preserveMarkerOnReuse: true,
+      resolveCodeLens: () => (++attempts === 1 ? null : { ...lens, title: "Recovered" }),
+    });
+    await latestFetch();
+    const entry = manager.states.get(editor).rows.get(1);
+    manager.resolveVisible(editor, [1, 1]);
+    await nextTurn();
+    assert.equal(attempts, 1);
+    editor.getBuffer().insert([0, 0], "prefix\nprefix\n");
+    provider.invalidate({ editor });
+    await latestFetch();
+    manager.resolveVisible(editor, [1, 1]);
+    await nextTurn();
+    assert.equal(attempts, 1);
+    manager.resolveVisible(editor, [3, 3]);
+    await nextTurn();
+    assert.equal(attempts, 2);
+    assert.equal(entry.item.textContent, "Recovered");
+  });
+
+  it("uses the reported row unless every provider sharing the marker opts in", async () => {
+    const lens = lensAt(1, "References");
+    const other = lensAt(1, "Run");
+    const provider = addProvider({ codeLenses: () => [lens] });
+    await latestFetch();
+    const { marker } = manager.states.get(editor).rows.get(1);
+    const refresh = async (expected) => {
+      editor.getBuffer().insert([0, 0], "prefix\n");
+      assert.equal(marker.getStartBufferPosition().row, 2);
+      provider.invalidate({ editor });
+      await latestFetch();
+      assert.equal(marker.getStartBufferPosition().row, expected);
+    };
+    await refresh(1);
+    addProvider({ codeLenses: () => [other], preserveMarkerOnReuse: true });
+    await latestFetch();
+    await refresh(1);
+    provider.preserveMarkerOnReuse = true;
+    await refresh(2);
+  });
+
+  it("uses the reported row when a fresh link joins or a different registration replays the lens", async () => {
+    const lens = lensAt(1, "References");
+    let first = [lens];
+    let second = [];
+    const provider = addProvider({ codeLenses: () => first, preserveMarkerOnReuse: true });
+    addProvider({ codeLenses: () => second, preserveMarkerOnReuse: true });
+    await latestFetch();
+    const { marker } = manager.states.get(editor).rows.get(1);
+    const refresh = async () => {
+      editor.getBuffer().insert([0, 0], "prefix\n");
+      assert.equal(marker.getStartBufferPosition().row, 2);
+      provider.invalidate({ editor });
+      await latestFetch();
+      assert.equal(marker.getStartBufferPosition().row, 1);
+    };
+    first = [];
+    second = [lens];
+    await refresh();
+    first = [lensAt(1, "Run")];
+    await refresh();
   });
 
   it("publishes one update per batch and releases only its own markers", async () => {

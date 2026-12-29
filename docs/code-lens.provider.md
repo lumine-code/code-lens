@@ -34,6 +34,7 @@ type CodeLensProvider = {
   onDidInvalidate?(callback: (event: { editor?: TextEditor }) => void): Disposable;
   grammarScopes?: string[] | Set<string>;
   priority?: number;
+  preserveMarkerOnReuse?: boolean;
 };
 
 type CodeLens = {
@@ -58,6 +59,7 @@ Optional members:
 | `onDidInvalidate(callback)`     | Announce that your lenses went stale. Pass `{editor}` to refetch one, nothing to refetch all. |
 | `grammarScopes`                 | Scope names you serve. **Omitting it means every grammar.** May be a getter — see Behavior.   |
 | `priority`                      | Higher sorts first within a row. Defaults to `0`; `ide` uses `2`.                             |
+| `preserveMarkerOnReuse`         | Keep the live marker position when replaying a cached row. Defaults to `false`.               |
 
 Only the **start row** of `range` decides placement: the lens is drawn on its own line above that buffer row, and the column is ignored. Return the range of the symbol anyway — it is what keeps the lens on the right line as the buffer is edited.
 
@@ -101,6 +103,8 @@ Every provider serving the editor's grammar is asked, and **all of their lenses 
 Fetching is debounced: a refetch happens one second after the buffer stops changing, so typing does not put a request in flight per keystroke. Between fetches the lenses ride anchored markers, so they keep pace with edits above them.
 
 A refresh reconciles in place rather than rebuilding. A row that survives keeps its marker, its decoration and its DOM, and only its text is updated. This matters because a block decoration has no scroll anchoring: destroying and recreating the item for a row that was going to exist anyway makes the viewport jump under the reader.
+
+Set `preserveMarkerOnReuse: true` if a transient failure can cause your provider to replay its last results. When every provider on a row opts in and the same registrations return the same lens objects in the same order, the marker stays where edits moved it. Return the resolved object for a completed placeholder. A new lens object makes its reported row authoritative again, even if its title is unchanged. Unresolved placeholders can still be retried on a refresh.
 
 `grammarScopes` is **read through on every call, never snapshotted**. That is deliberate: a hub provider exposes it as a getter whose value changes as language server sessions come and go. A plain array is fine for a fixed set of grammars, but do not assume the registry cached it.
 
